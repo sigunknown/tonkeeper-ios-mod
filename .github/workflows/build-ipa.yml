@@ -1,0 +1,123 @@
+name: Build Tonkeeper iOS IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+      - master
+
+jobs:
+  build-ipa:
+    runs-on: macos-26
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Select newest Xcode
+        run: |
+          XCODE_APP=$(ls -d /Applications/Xcode*.app | sort -V | tail -n 1)
+          echo "Selecting Xcode: ${XCODE_APP}"
+          sudo xcode-select -s "${XCODE_APP}/Contents/Developer"
+          xcodebuild -version
+          swift --version
+
+      - name: Provision GoogleService-Info.plist
+        env:
+          FIREBASE_PLIST_B64: ${{ secrets.GOOGLE_SERVICE_INFO_PLIST_BASE64 }}
+        run: |
+          mkdir -p Keeper/Resources/Firebase/Keeper
+          if [ -n "${FIREBASE_PLIST_B64}" ]; then
+            echo "${FIREBASE_PLIST_B64}" | base64 --decode > Keeper/Resources/Firebase/Keeper/GoogleService-Info.plist
+            echo "Installed GoogleService-Info.plist from repository secret."
+          else
+            cat <<'EOF' > Keeper/Resources/Firebase/Keeper/GoogleService-Info.plist
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>API_KEY</key>
+            <string>AIzaSyDummyKeyForLocalTonkeeperBuild000000</string>
+            <key>GCM_SENDER_ID</key>
+            <string>100000000000</string>
+            <key>PLIST_VERSION</key>
+            <string>1</string>
+            <key>BUNDLE_ID</key>
+            <string>com.jbig.tonkeeper</string>
+            <key>PROJECT_ID</key>
+            <string>tonkeeper-local-build</string>
+            <key>STORAGE_BUCKET</key>
+            <string>tonkeeper-local-build.appspot.com</string>
+            <key>IS_ADS_ENABLED</key>
+            <false/>
+            <key>IS_ANALYTICS_ENABLED</key>
+            <false/>
+            <key>IS_APPINVITE_ENABLED</key>
+            <false/>
+            <key>IS_GCM_ENABLED</key>
+            <true/>
+            <key>IS_SIGNIN_ENABLED</key>
+            <false/>
+            <key>GOOGLE_APP_ID</key>
+            <string>1:100000000000:ios:0000000000000000000000</string>
+          </dict>
+          </plist>
+          EOF
+            echo "Generated stub GoogleService-Info.plist for local sideload build."
+          fi
+
+      - name: Build Keeper.app (unsigned iOS device binary)
+        run: |
+          set -o pipefail
+          XCODE_XCCONFIG_FILE="$PWD/Configurations/PackageBuildSettings.xcconfig" \
+          xcodebuild \
+            -project Keeper.xcodeproj \
+            -scheme Keeper \
+            -configuration KeeperDebug \
+            -destination 'generic/platform=iOS' \
+            -sdk iphoneos \
+            -derivedDataPath "$PWD/build/DerivedData" \
+            -clonedSourcePackagesDirPath "$PWD/build/SourcePackages" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            build
+
+      - name: Package IPA artifacts
+        run: |
+          APP_PATH="$PWD/build/DerivedData/Build/Products/KeeperDebug-iphoneos/Keeper.app"
+          if [ ! -d "${APP_PATH}" ]; then
+            echo "Error: Keeper.app not found at ${APP_PATH}" >&2
+            find "$PWD/build/DerivedData/Build/Products" -maxdepth 3
+            exit 1
+          fi
+
+          mkdir -p "$PWD/build/ipa/full/Payload" "$PWD/build/ipa/sideloadly/Payload" "$PWD/build/out"
+
+          # 1) Full IPA (includes Widgets/Intents/NotificationService extensions; best for TrollStore or paid Apple Dev cert)
+          cp -R "${APP_PATH}" "$PWD/build/ipa/full/Payload/Keeper.app"
+          (cd "$PWD/build/ipa/full" && zip -qry "$PWD/build/out/Tonkeeper-Full.ipa" Payload)
+
+          # 2) Sideloadly / AltStore IPA (strips PlugIns extensions so free Apple ID signing succeeds)
+          cp -R "${APP_PATH}" "$PWD/build/ipa/sideloadly/Payload/Keeper.app"
+          rm -rf "$PWD/build/ipa/sideloadly/Payload/Keeper.app/PlugIns"
+          (cd "$PWD/build/ipa/sideloadly" && zip -qry "$PWD/build/out/Tonkeeper-Sideloadly.ipa" Payload)
+
+          ls -lh "$PWD/build/out"
+
+      - name: Upload Tonkeeper-Sideloadly.ipa
+        uses: actions/upload-artifact@v4
+        with:
+          name: Tonkeeper-Sideloadly-IPA
+          path: build/out/Tonkeeper-Sideloadly.ipa
+          retention-days: 14
+
+      - name: Upload Tonkeeper-Full.ipa
+        uses: actions/upload-artifact@v4
+        with:
+          name: Tonkeeper-Full-IPA
+          path: build/out/Tonkeeper-Full.ipa
+          retention-days: 14
