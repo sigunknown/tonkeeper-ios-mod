@@ -88,25 +88,26 @@ jobs:
 
       - name: Package IPA artifacts
         run: |
-          APP_PATH="$PWD/build/DerivedData/Build/Products/KeeperDebug-iphoneos/Keeper.app"
+          ROOT="$PWD"
+          APP_PATH="${ROOT}/build/DerivedData/Build/Products/KeeperDebug-iphoneos/Keeper.app"
           if [ ! -d "${APP_PATH}" ]; then
             echo "Error: Keeper.app not found at ${APP_PATH}" >&2
-            find "$PWD/build/DerivedData/Build/Products" -maxdepth 3
+            find "${ROOT}/build/DerivedData/Build/Products" -maxdepth 3
             exit 1
           fi
 
-          mkdir -p "$PWD/build/ipa/full/Payload" "$PWD/build/ipa/sideloadly/Payload" "$PWD/build/out"
+          mkdir -p "${ROOT}/build/ipa/full/Payload" "${ROOT}/build/ipa/sideloadly/Payload" "${ROOT}/build/out"
 
           # 1) Full IPA (includes Widgets/Intents/NotificationService extensions; best for TrollStore or paid Apple Dev cert)
-          cp -R "${APP_PATH}" "$PWD/build/ipa/full/Payload/Keeper.app"
-          (cd "$PWD/build/ipa/full" && zip -qry "$PWD/build/out/Tonkeeper-Full.ipa" Payload)
+          cp -R "${APP_PATH}" "${ROOT}/build/ipa/full/Payload/Keeper.app"
+          (cd "${ROOT}/build/ipa/full" && zip -qry "${ROOT}/build/out/Tonkeeper-Full.ipa" Payload)
 
           # 2) Sideloadly / AltStore IPA (strips PlugIns extensions so free Apple ID signing succeeds)
-          cp -R "${APP_PATH}" "$PWD/build/ipa/sideloadly/Payload/Keeper.app"
-          rm -rf "$PWD/build/ipa/sideloadly/Payload/Keeper.app/PlugIns"
-          (cd "$PWD/build/ipa/sideloadly" && zip -qry "$PWD/build/out/Tonkeeper-Sideloadly.ipa" Payload)
+          cp -R "${APP_PATH}" "${ROOT}/build/ipa/sideloadly/Payload/Keeper.app"
+          rm -rf "${ROOT}/build/ipa/sideloadly/Payload/Keeper.app/PlugIns"
+          (cd "${ROOT}/build/ipa/sideloadly" && zip -qry "${ROOT}/build/out/Tonkeeper-Sideloadly.ipa" Payload)
 
-          ls -lh "$PWD/build/out"
+          ls -lh "${ROOT}/build/out"
 
       - name: Upload Tonkeeper-Sideloadly.ipa
         uses: actions/upload-artifact@v4
