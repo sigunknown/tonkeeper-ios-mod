@@ -73,13 +73,29 @@ public final class MultichainPortfolioStore: Store<MultichainPortfolioStore.Even
         return state
     }
 
-    public func reapplyFakeBalance(for wallet: Wallet) {
+    public func reapplyFakeBalance(for wallet: Wallet, fallbackCurrencyCode: String = "usd") {
         FakeBalanceStorage.bind(multichainWalletId: wallet.multichainWalletState?.walletId, to: wallet.id)
         updateState { [weak self] state in
             guard let self else { return nil }
-            let basePortfolio = self.realPortfolio(for: wallet)
+            let basePortfolio: MultichainPortfolio?
+            if let existing = self.realPortfolio(for: wallet)
                 ?? (try? self.repository.getPortfolio(walletId: wallet.id))
                 ?? state[wallet]
+            {
+                basePortfolio = existing
+            } else if FakeBalanceStorage.hasFakeBalances(for: wallet.id),
+                      let multichainState = wallet.multichainWalletState
+            {
+                basePortfolio = MultichainPortfolio(
+                    fiatPrice: [:],
+                    assets: [],
+                    accountsIdentifier: multichainState.accountsIdentifier,
+                    currencyCode: fallbackCurrencyCode.lowercased(),
+                    hidesDustBalances: false
+                )
+            } else {
+                basePortfolio = nil
+            }
             guard let basePortfolio else { return nil }
             var updatedState = state
             updatedState[wallet] = FakeBalanceStorage.applyToMultichainPortfolio(basePortfolio, walletId: wallet.id)

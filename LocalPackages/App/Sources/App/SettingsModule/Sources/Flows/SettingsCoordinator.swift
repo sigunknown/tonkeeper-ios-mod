@@ -1345,6 +1345,7 @@ private extension SettingsCoordinator {
         completion: @escaping () -> Void
     ) {
         let storesAssembly = keeperCoreMainAssembly.storesAssembly
+        let multichainService = keeperCoreMainAssembly.servicesAssembly.multichainService()
         let balanceStore = storesAssembly.balanceStore
         let portfolioStore = storesAssembly.multichainPortfolioStore
         let currency = storesAssembly.currencyStore.getState()
@@ -1404,9 +1405,57 @@ private extension SettingsCoordinator {
                         snapshot: existingSnapshot
                     )
                     balanceStore.reapplyFakeBalance(for: wallet) {
-                        portfolioStore.reapplyFakeBalance(for: wallet)
+                        portfolioStore.reapplyFakeBalance(for: wallet, fallbackCurrencyCode: currency.code)
                         DispatchQueue.main.async {
                             completion()
+                        }
+                    }
+
+                    // Fetch live icon & market prices for newly added / zero-balance assets (e.g. BTC, ETH, SOL, empty TON wallet)
+                    Task {
+                        let currencyCodes = Array(Set([currency.code.lowercased(), "usd", "rub", "eur"]))
+                        var fetchedAsset: MultichainAsset?
+                        if let multichainState = wallet.multichainWalletState,
+                           let page = try? await multichainService.getWalletAssets(
+                               state: multichainState,
+                               currencies: currencyCodes,
+                               assetIds: [preset.assetId],
+                               capabilities: nil,
+                               chain: preset.chain,
+                               search: nil,
+                               availableOnly: false,
+                               showHidden: true,
+                               showAll: true,
+                               hideDust: false,
+                               limit: 5,
+                               cursor: nil
+                           )
+                        {
+                            fetchedAsset = page.assets.first(where: {
+                                AssetIdComponents.isSameAsset($0.asset.assetId, preset.assetId)
+                            })
+                        }
+                        if fetchedAsset == nil,
+                           let searchResult = try? await multichainService.searchAssets(
+                               currencies: currencyCodes,
+                               chain: preset.chain,
+                               search: preset.symbol,
+                               sort: .marketCap,
+                               limit: 10,
+                               cursor: nil
+                           )
+                        {
+                            fetchedAsset = searchResult.assets.first(where: {
+                                AssetIdComponents.isSameAsset($0.asset.assetId, preset.assetId)
+                            })
+                        }
+                        if let fetchedAsset {
+                            FakeBalanceStorage.saveSnapshot(
+                                fetchedAsset,
+                                assetId: preset.assetId,
+                                for: wallet.id
+                            )
+                            portfolioStore.reapplyFakeBalance(for: wallet, fallbackCurrencyCode: currency.code)
                         }
                     }
                 }

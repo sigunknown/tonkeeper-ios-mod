@@ -147,6 +147,18 @@ public enum FakeBalanceStorage {
         }
     }
 
+    public static func saveSnapshot(
+        _ snapshot: MultichainAsset,
+        assetId: String,
+        for walletId: String
+    ) {
+        lock.lock()
+        defer { lock.unlock() }
+        var snapshots = loadSnapshotsUnlocked(for: walletId)
+        snapshots[normalize(assetId)] = snapshot
+        saveSnapshotsUnlocked(snapshots, for: walletId)
+    }
+
     public static func clearAll(for walletId: String) {
         lock.lock()
         defer { lock.unlock() }
@@ -286,12 +298,21 @@ public enum FakeBalanceStorage {
         let updatedAssets = applyToMultichainAssets(portfolio.assets, walletId: walletId)
 
         var updatedFiatPrice = portfolio.fiatPrice
-        let targetCurrencies: [String]
-        if !updatedFiatPrice.isEmpty {
-            targetCurrencies = Array(updatedFiatPrice.keys)
-        } else {
-            let priceKeys = Set(updatedAssets.flatMap { $0.price.prices.keys })
-            targetCurrencies = Array(priceKeys)
+        var seenLower = Set<String>()
+        var targetCurrencies = [String]()
+        for code in updatedFiatPrice.keys {
+            let lower = code.lowercased()
+            if seenLower.insert(lower).inserted {
+                targetCurrencies.append(code)
+            }
+        }
+        for asset in updatedAssets {
+            for code in asset.price.prices.keys {
+                let lower = code.lowercased()
+                if seenLower.insert(lower).inserted {
+                    targetCurrencies.append(code)
+                }
+            }
         }
 
         for currencyCode in targetCurrencies {

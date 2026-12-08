@@ -417,7 +417,7 @@ private extension MultichainSwapConfirmationCoordinator {
         storesAssembly.balanceStore.reapplyFakeBalance(for: wallet)
         storesAssembly.multichainPortfolioStore.reapplyFakeBalance(for: wallet)
         let result = MultichainSwapExecutionResult(
-            routeId: confirmationInput.quoteState.route.routeId,
+            routeId: "fake_swap:\(confirmationInput.quoteState.route.routeId)",
             txHash: nil,
             broadcastedPayloads: []
         )

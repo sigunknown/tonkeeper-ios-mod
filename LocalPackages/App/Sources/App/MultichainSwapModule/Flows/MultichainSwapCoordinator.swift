@@ -357,6 +357,9 @@ private extension MultichainSwapCoordinator {
         input: MultichainSwapConfirmationInput,
         result: MultichainSwapExecutionResult
     ) -> MultichainSwapSentSwap? {
+        guard !result.routeId.hasPrefix("fake_swap:") else {
+            return nil
+        }
         guard swapWallet.walletId != nil, let multichainState = swapWallet.wallet.multichainWalletState else {
             return nil
         }
