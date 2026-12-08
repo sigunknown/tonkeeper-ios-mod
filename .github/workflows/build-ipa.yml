@@ -38,10 +38,14 @@ jobs:
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
           <plist version="1.0">
           <dict>
+            <key>CLIENT_ID</key>
+            <string>123456789012-abcdefghijklmnopqrstuvwxyz012345.apps.googleusercontent.com</string>
+            <key>REVERSED_CLIENT_ID</key>
+            <string>com.googleusercontent.apps.123456789012-abcdefghijklmnopqrstuvwxyz012345</string>
             <key>API_KEY</key>
-            <string>AIzaSyDummyKeyForLocalTonkeeperBuild000000</string>
+            <string>AIzaSyB00000000000000000000000000000000</string>
             <key>GCM_SENDER_ID</key>
-            <string>100000000000</string>
+            <string>123456789012</string>
             <key>PLIST_VERSION</key>
             <string>1</string>
             <key>BUNDLE_ID</key>
@@ -49,7 +53,7 @@ jobs:
             <key>PROJECT_ID</key>
             <string>tonkeeper-local-build</string>
             <key>STORAGE_BUCKET</key>
-            <string>tonkeeper-local-build.appspot.com</string>
+            <string>tonkeeper-local-build.firebasestorage.app</string>
             <key>IS_ADS_ENABLED</key>
             <false/>
             <key>IS_ANALYTICS_ENABLED</key>
@@ -61,23 +65,30 @@ jobs:
             <key>IS_SIGNIN_ENABLED</key>
             <false/>
             <key>GOOGLE_APP_ID</key>
-            <string>1:100000000000:ios:0000000000000000000000</string>
+            <string>1:123456789012:ios:1234567890abcdef123456</string>
           </dict>
           </plist>
           EOF
             echo "Generated stub GoogleService-Info.plist for local sideload build."
           fi
 
-      - name: Build Keeper.app (unsigned iOS device binary)
+      - name: Build Keeper.app (Release unsigned iOS arm64 binary)
         run: |
           set -o pipefail
+          SKIP_CRASHLYTICS_UPLOAD=1 \
           XCODE_XCCONFIG_FILE="$PWD/Configurations/PackageBuildSettings.xcconfig" \
           xcodebuild \
             -project Keeper.xcodeproj \
             -scheme Keeper \
-            -configuration KeeperDebug \
+            -configuration KeeperRelease \
             -destination 'generic/platform=iOS' \
             -sdk iphoneos \
+            ARCHS=arm64 \
+            ONLY_ACTIVE_ARCH=NO \
+            ENABLE_DEBUG_DYLIB=NO \
+            ENABLE_PREVIEWS=NO \
+            SKIP_CRASHLYTICS_UPLOAD=1 \
+            DEBUG_INFORMATION_FORMAT=dwarf \
             -derivedDataPath "$PWD/build/DerivedData" \
             -clonedSourcePackagesDirPath "$PWD/build/SourcePackages" \
             CODE_SIGNING_ALLOWED=NO \
@@ -86,25 +97,73 @@ jobs:
             DEVELOPMENT_TEAM="" \
             build
 
-      - name: Package IPA artifacts
+      - name: Verify and Package IPA artifacts
         run: |
+          set -euo pipefail
           ROOT="$PWD"
-          APP_PATH="${ROOT}/build/DerivedData/Build/Products/KeeperDebug-iphoneos/Keeper.app"
+          APP_PATH="${ROOT}/build/DerivedData/Build/Products/KeeperRelease-iphoneos/Keeper.app"
           if [ ! -d "${APP_PATH}" ]; then
             echo "Error: Keeper.app not found at ${APP_PATH}" >&2
             find "${ROOT}/build/DerivedData/Build/Products" -maxdepth 3
             exit 1
           fi
 
+          # Sanity check 1: never ship debug/preview dylibs in sideloaded IPA
+          if [ -e "${APP_PATH}/Keeper.debug.dylib" ] || [ -e "${APP_PATH}/__preview.dylib" ]; then
+            echo "Error: debug/preview dylib present in Keeper.app — sideloaded launch would crash!" >&2
+            exit 1
+          fi
+
+          # Sanity check 2: main Mach-O binary must be a real executable (> 5 MB), not a debug stub
+          BIN_SIZE=$(stat -f%z "${APP_PATH}/Keeper")
+          echo "Keeper Mach-O size: ${BIN_SIZE} bytes"
+          if [ "${BIN_SIZE}" -lt 5000000 ]; then
+            echo "Error: Keeper binary too small (${BIN_SIZE} bytes)" >&2
+            exit 1
+          fi
+
+          # Sanity check 3: every @rpath dependency of Keeper must exist in Frameworks/
+          echo "=== otool -L Keeper ==="
+          otool -L "${APP_PATH}/Keeper"
+          for dep in $(otool -L "${APP_PATH}/Keeper" | awk '/@rpath\//{print $1}'); do
+            rel="${dep#@rpath/}"
+            if [ ! -e "${APP_PATH}/Frameworks/${rel}" ]; then
+              echo "Error: missing @rpath dependency ${dep} -> ${APP_PATH}/Frameworks/${rel}" >&2
+              exit 1
+            fi
+          done
+
           mkdir -p "${ROOT}/build/ipa/full/Payload" "${ROOT}/build/ipa/sideloadly/Payload" "${ROOT}/build/out"
 
-          # 1) Full IPA (includes Widgets/Intents/NotificationService extensions; best for TrollStore or paid Apple Dev cert)
+          # 1) Full IPA (keeps PlugIns & symlinks intact; for TrollStore or paid Apple Dev cert)
           cp -R "${APP_PATH}" "${ROOT}/build/ipa/full/Payload/Keeper.app"
           (cd "${ROOT}/build/ipa/full" && zip -qry "${ROOT}/build/out/Tonkeeper-Full.ipa" Payload)
 
-          # 2) Sideloadly / AltStore IPA (strips PlugIns extensions so free Apple ID signing succeeds)
+          # 2) Sideloadly / AltStore IPA:
+          #    Dereference any symlinked resource bundles (e.g. KeeperResources_KeeperResources.bundle
+          #    symlinked into PlugIns/KeeperWidgetExtension.appex in Release builds) BEFORE removing PlugIns!
           cp -R "${APP_PATH}" "${ROOT}/build/ipa/sideloadly/Payload/Keeper.app"
-          rm -rf "${ROOT}/build/ipa/sideloadly/Payload/Keeper.app/PlugIns"
+          SIDELOAD_APP="${ROOT}/build/ipa/sideloadly/Payload/Keeper.app"
+          for item in "${SIDELOAD_APP}"/*; do
+            if [ -L "${item}" ]; then
+              target=$(readlink "${item}")
+              echo "Materializing symlink ${item} -> ${target}"
+              tmp="${item}.deref"
+              cp -RL "${item}" "${tmp}"
+              rm -f "${item}"
+              mv "${tmp}" "${item}"
+            fi
+          done
+          rm -rf "${SIDELOAD_APP}/PlugIns"
+
+          # Sanity check 4: verify no broken symlinks remain in Sideloadly app bundle
+          BROKEN_LINKS=$(find "${SIDELOAD_APP}" -type l ! -exec test -e {} \; -print)
+          if [ -n "${BROKEN_LINKS}" ]; then
+            echo "Error: broken symlinks left in Sideloadly bundle:" >&2
+            echo "${BROKEN_LINKS}" >&2
+            exit 1
+          fi
+
           (cd "${ROOT}/build/ipa/sideloadly" && zip -qry "${ROOT}/build/out/Tonkeeper-Sideloadly.ipa" Payload)
 
           ls -lh "${ROOT}/build/out"

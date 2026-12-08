@@ -454,6 +454,7 @@
           "shell": "/bin/sh",
           "script": [
             "set -e",
+            "if [ \"${SKIP_CRASHLYTICS_UPLOAD:-}\" = \"1\" ]; then exit 0; fi",
             "",
             "case \"${CONFIGURATION}\" in",
             "    *Release) ;;",

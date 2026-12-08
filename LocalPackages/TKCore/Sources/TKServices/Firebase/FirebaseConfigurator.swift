@@ -9,6 +9,14 @@ public final class FirebaseConfigurator: NSObject {
     override private init() {}
 
     public func configure() {
-        FirebaseApp.configure()
+        guard FirebaseApp.app() == nil else { return }
+        if let options = FirebaseOptions.defaultOptions() {
+            if let bundleID = Bundle.main.bundleIdentifier, !bundleID.isEmpty {
+                options.bundleID = bundleID
+            }
+            FirebaseApp.configure(options: options)
+        } else {
+            FirebaseApp.configure()
+        }
     }
 }
